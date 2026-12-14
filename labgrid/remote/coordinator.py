@@ -16,6 +16,7 @@ from typing import Optional
 import attr
 import grpc
 from grpc_reflection.v1alpha import reflection
+from yaml import YAMLError
 
 from labgrid.remote.identity import ClientIdentity, infer_peer_identity
 
@@ -682,6 +683,30 @@ class Coordinator(labgrid_coordinator_pb2_grpc.CoordinatorServicer):
         return labgrid_coordinator_pb2.SetPlaceCommentResponse()
 
     @locked
+    async def SetPlaceRemotePlaceConfig(self, request, context):
+        placename = request.placename
+        changed = request.changed
+        remote_place_config = request.remote_place_config
+        try:
+            place = self.places[placename]
+        except KeyError:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"Place {placename} does not exist")
+
+        try:
+            yaml.load(remote_place_config)
+        except YAMLError as e:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"Invalid YAML in remote place config: {e}")
+
+        if place.changed != changed:
+            await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Config was changed elsewhere during your edit")
+
+        place.remote_place_config = remote_place_config
+        place.touch()
+        self._publish_place(place)
+        self.save_later()
+        return labgrid_coordinator_pb2.SetPlaceRemotePlaceConfigResponse()
+
+    @locked
     async def AddPlaceMatch(self, request, context):
         placename = request.placename
         pattern = request.pattern
@@ -1169,11 +1194,58 @@ class Coordinator(labgrid_coordinator_pb2_grpc.CoordinatorServicer):
 
     @locked
     async def GetPlaces(self, unused_request, unused_context):
-        logging.debug("GetPlaces")
+        logging.warning("GetPlaces is deprecated; use ListPlaces instead")
         try:
             return labgrid_coordinator_pb2.GetPlacesResponse(places=[x.as_pb2() for x in self.places.values()])
         except Exception:
             logging.exception("error during get places")
+
+    async def ListPlaces(self, request, context):
+        logging.debug("ListPlaces")
+        # Successful list reads do not yield while copying the current state.
+        # They need not wait for mutations which are awaiting exporter replies.
+
+        places = []
+        for place in self.places.values():
+            places.append(place.as_pb2())
+
+        return labgrid_coordinator_pb2.ListPlacesResponse(places=places)
+
+    async def ListResources(self, request, context):
+        logging.debug("ListResources")
+
+        resources = []
+        for _, session in sorted(self.exporters.items()):
+            for _, group in sorted(session.groups.items()):
+                for _, resource in sorted(group.items()):
+                    serialised = resource.as_pb2()
+                    serialised.path.exporter_name = resource.path[0]
+                    serialised.path.group_name = resource.path[1]
+                    serialised.path.resource_name = resource.path[3]
+                    resources.append(serialised)
+        return labgrid_coordinator_pb2.ListResourcesResponse(resources=resources)
+
+    async def ListPlaceResources(self, request, context):
+        name = request.name
+        logging.debug("ListPlaceResources name=%s", name)
+        if not name or not isinstance(name, str):
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "name was not a string")
+        try:
+            place = self.places[name]
+        except KeyError:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"Place {name} does not exist")
+        resources = []
+        for _, session in sorted(self.exporters.items()):
+            for _, group in sorted(session.groups.items()):
+                for _, resource in sorted(group.items()):
+                    if not place.hasmatch(resource.path):
+                        continue
+                    serialised = resource.as_pb2()
+                    serialised.path.exporter_name = resource.path[0]
+                    serialised.path.group_name = resource.path[1]
+                    serialised.path.resource_name = resource.path[3]
+                    resources.append(serialised)
+        return labgrid_coordinator_pb2.ListPlaceResourcesResponse(resources=resources)
 
     def schedule_reservations(self):
         # The primary information is stored in the reservations and the places
@@ -1351,8 +1423,17 @@ class Coordinator(labgrid_coordinator_pb2_grpc.CoordinatorServicer):
 
     @locked
     async def GetReservations(self, request: labgrid_coordinator_pb2.GetReservationsRequest, context):
+        logging.warning("GetReservations is deprecated; use ListReservations instead")
         reservations = [x.as_pb2() for x in self.reservations.values()]
         return labgrid_coordinator_pb2.GetReservationsResponse(reservations=reservations)
+
+    async def ListReservations(self, request, context):
+        # Copy the current state without yielding or waiting for the mutation lock.
+        reservations = []
+        for reservation in self.reservations.values():
+            reservations.append(reservation.as_pb2())
+
+        return labgrid_coordinator_pb2.ListReservationsResponse(reservations=reservations)
 
 
 async def serve(listen, cleanup, server_credentials=None, debug=False) -> None:
@@ -1483,7 +1564,7 @@ def main():
         inspect = None
 
     cleanup = []
-    loop.set_debug(True)
+    loop.set_debug(args.debug)
     try:
         server_credentials = get_server_credentials(args)
         loop.run_until_complete(serve(args.listen, cleanup, server_credentials, debug=args.debug))

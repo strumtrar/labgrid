@@ -784,6 +784,8 @@ A :any:`NetworkService` describes a remote SSH connection.
 
 The example describes a remote SSH connection to the computer
 ``example.computer`` with the username ``root``.
+If ``username`` is omitted, labgrid will let SSH resolve the username through
+the local SSH configuration or the default SSH user selection.
 Set the optional password password property to make SSH login with a password
 instead of the key file.
 
@@ -796,7 +798,7 @@ These and the sudo configuration needs to be prepared by the administrator.
 
 Arguments:
   - address (str): hostname of the remote system
-  - username (str): username used by SSH
+  - username (str, default=None): optional, username used by SSH
   - password (str, default=None): optional, password used by SSH
   - port (int, default=22): port used by SSH
 
@@ -909,6 +911,57 @@ Arguments:
 Used by:
   - `RKUSBDriver`_
 
+SamsungUSBLoader
+~~~~~~~~~~~~~~~~
+A :any:`SamsungUSBLoader` resource describes a USB device in the *Samsung
+loader state*.
+
+.. code-block:: yaml
+
+   SamsungUSBLoader:
+     match:
+       ID_PATH: pci-0000:03:00.2-usb-0:4.2.4
+
+Arguments:
+  - match (dict): key and value pairs for a udev match, see `udev Matching`_
+
+Used by:
+  - `SamsungUSBDriver`_
+
+SunxiUSBLoader
+~~~~~~~~~~~~~~
+A :any:`SunxiUSBLoader` resource describes a USB device in the *Allwinner
+loader state*.
+
+.. code-block:: yaml
+
+   SunxiUSBLoader:
+     match:
+       'ID_PATH': 'pci-0000:00:14.0-usb-0:10.4.4:1.0'
+
+Arguments:
+  - match (dict): key and value pairs for a udev match, see `udev Matching`_
+
+Used by:
+  - `SunxiUSBDriver`_
+
+TegraUSBLoader
+~~~~~~~~~~~~~~
+A :any:`TegraUSBLoader` resource describes a USB device in the *Tegra
+loader state*.
+
+.. code-block:: yaml
+
+   TegraUSBLoader:
+     match:
+       'ID_PATH': 'pci-0000:03:00.2-usb-0:3.4.1'
+
+Arguments:
+  - match (dict): key and value pairs for a udev match, see `udev Matching`_
+
+Used by:
+  - `TegraUSBDriver`_
+
 NetworkMXSUSBLoader
 ~~~~~~~~~~~~~~~~~~~
 A :any:`NetworkMXSUSBLoader` describes an `MXSUSBLoader`_ resource available on
@@ -922,6 +975,21 @@ a remote computer.
 NetworkRKUSBLoader
 ~~~~~~~~~~~~~~~~~~
 A :any:`NetworkRKUSBLoader` describes an `RKUSBLoader`_ resource available on a
+remote computer.
+
+NetworkSamsungUSBLoader
+~~~~~~~~~~~~~~~~~~~~~~~
+A :any:`NetworkSamsungUSBLoader` describes a `SamsungUSBLoader`_ available on a
+remote computer.
+
+NetworkSunxiUSBLoader
+~~~~~~~~~~~~~~~~~~~~~
+A :any:`NetworkSunxiUSBLoader` describes a `SunxiUSBLoader`_ available on a
+remote computer.
+
+NetworkTegraUSBLoader
+~~~~~~~~~~~~~~~~~~~~~
+A :any:`NetworkTegraUSBLoader` describes a `TegraUSBLoader`_ available on a
 remote computer.
 
 AndroidUSBFastboot
@@ -1439,6 +1507,35 @@ NetworkDediprogFlasher
 A :any:`NetworkDediprogFlasher` describes a `DediprogFlasher`_ resource
 available on a remote computer.
 
+SFEmulator
+~~~~~~~~~~
+A :any:`SFEmulator` resource describes a USB-connected SPI-flash emulator.
+This allows a DUT's SPI flash to be replaced or overridden with the emulator,
+which is much faster to load than reprogramming the DUT's actual SPI flash.
+
+So far only the Dediprog EM100-PRO is supported, so there is no 'model' property
+defined. The EM100-PRO has no USB serial number, so it is normally matched by
+its USB path.
+
+.. code-block:: yaml
+
+   SFEmulator:
+     match:
+       ID_PATH: 'pci-0000:00:14.0-usb-0:3'
+     chip: 'W25Q64CV'
+
+Arguments:
+  - match (dict): key and value pairs for a udev match, see `udev Matching`_
+  - chip (str): SPI-flash chip to emulate, as accepted by ``em100 --set``
+
+Used by:
+  - `SFEmulatorDriver`_
+
+NetworkSFEmulator
+~~~~~~~~~~~~~~~~~
+A :any:`NetworkSFEmulator` describes a `SFEmulator`_ resource available on a
+remote computer.
+
 XenaManager
 ~~~~~~~~~~~
 A :any:`XenaManager` resource describes a *Xena Manager* instance which is the
@@ -1846,6 +1943,8 @@ RemotePlace
 ~~~~~~~~~~~
 A :any:`RemotePlace` describes a set of resources attached to a labgrid remote
 place.
+Resources, drivers and options from the place's
+:ref:`remote place config <remote-place-config>` are created as well.
 
 .. code-block:: yaml
 
@@ -1858,6 +1957,10 @@ them to the internal environment.
 
 Arguments:
   - name (str): name or pattern of the remote place
+  - ignore_resources (list): optional, resources to ignore from the remote
+    place config. Given as ``<class>`` or ``<class>:<name>``.
+  - ignore_drivers (list): optional, drivers to ignore from the remote place
+    config. Given as ``<class>`` or ``<class>:<name>``.
 
 Used by:
   - potentially all drivers
@@ -2105,7 +2208,7 @@ Implements:
 
 Arguments:
   - txdelay (float, default=0.0): time in seconds to wait before sending a chunk
-  - txchunk (int, default=1): number of bytes the `txdelay` should apply to
+  - txchunk (int, default=1): number of bytes the ``txdelay`` should apply to
   - timeout (float, default=3.0): time in seconds to wait for a network serial port before
     an error occurs
   - linesep (str, default="\n"): the separator when sending complete lines
@@ -2189,7 +2292,7 @@ Arguments:
 SSHDriver
 ~~~~~~~~~
 An :any:`SSHDriver` requires a `NetworkService`_ resource and allows the
-execution of commands and file upload via network.
+execution of commands, file upload and TCP port forwarding via network.
 It uses SSH's ``ServerAliveInterval`` option to detect failed connections.
 
 If a shared SSH connection to the target is already open, it will reuse it when
@@ -2204,6 +2307,7 @@ Binds to:
 Implements:
   - :any:`CommandProtocol`
   - :any:`FileTransferProtocol`
+  - :any:`PortForwardProtocol`
 
 .. code-block:: yaml
 
@@ -2221,7 +2325,9 @@ Arguments:
     will explicitly use the SFTP protocol for file transfers instead of scp's default protocol
   - explicit_scp_mode (bool, default=False): if set to True, ``put()``, ``get()``, and ``scp()``
     will explicitly use the SCP protocol for file transfers instead of scp's default protocol
-  - username (str, default=username from `NetworkService`_): username used by SSH
+  - username (str, default=username from `NetworkService`_): optional, username used by SSH
+    If neither `SSHDriver`_ nor `NetworkService`_ specifies a username, SSH's
+    own username resolution is used.
   - password (str, default=password from `NetworkService`_): password used by SSH
   - extra_options (list or str): optional, extra options required for the SSH connection, e.g.
     defining host key algorithms
@@ -2251,7 +2357,7 @@ Arguments:
   - prompt (regex, default=""): U-Boot prompt to match
   - autoboot (regex, default="stop autoboot"): autoboot message to match
   - password (str): optional, U-Boot unlock password
-  - interrupt (str, default="\\n"): string to interrupt autoboot (use ``\\x03`` for CTRL-C)
+  - interrupt (str, default="\\n"): string to interrupt autoboot (use "\\x03" for CTRL-C, important: use double quotes around hex strings)
   - init_commands (tuple): optional, tuple of commands to execute after matching the
     prompt
   - password_prompt (str, default="enter Password:"): regex to match the U-Boot password prompt
@@ -2337,7 +2443,7 @@ Arguments:
   - prompt (regex, default=""): barebox prompt to match
   - autoboot (regex, default="stop autoboot"): autoboot message to match
   - interrupt (str, default="\\x04"): string to interrupt autoboot (use "\\x03" for CTRL-c
-    or "\\n" for a newline), the default
+    or "\\n" for a newline, important: use double quotes around hex strings). The default
     `CTRL-d <https://git.pengutronix.de/cgit/barebox/commit/?id=ae482477b60e1e308327658a899358746ff2f5b>`_
     ensures barebox behaves as closely as possible to uninterrupted boots
     (for barebox >=v2025.03.0)
@@ -2368,7 +2474,7 @@ Implements:
 Arguments:
   - cmd (str): command to execute and then bind to.
   - txdelay (float, default=0.0): time in seconds to wait before sending a chunk
-  - txchunk (int, default=1): number of bytes the `txdelay` should apply to
+  - txchunk (int, default=1): number of bytes the ``txdelay`` should apply to
   - linesep (str, default="\n"): the separator when sending complete lines
 
 AndroidFastbootDriver
@@ -2501,7 +2607,7 @@ Implements:
 
 Arguments:
   - image (str): optional, key in :ref:`images <labgrid-device-config-images>` containing the path
-    of the bitstream, if not specified when calling `load()`
+    of the bitstream, if not specified when calling ``load()``
   - board (str): optional, the FPGA board identifier
   - frequency (int): optional, force a non-default programmer frequency in Hz
 
@@ -3119,6 +3225,138 @@ Arguments:
   - usb_loader (str): optional, key in :ref:`images <labgrid-device-config-images>` containing the path
     of a first-stage bootloader image to write
 
+SunxiUSBDriver
+~~~~~~~~~~~~~~
+A :any:`SunxiUSBDriver` is used to upload an image into a device in the
+*Allwinner loader state*. This is useful to bootstrap a bootloader onto a
+device.
+
+Note that sunxi is the common name for Allwinner SoCs, since they have product
+codes like sun50i, sun7i, etc.
+
+The load happens in two stages, first SPL and then U-Boot proper. SPL sets up
+DRAM, so it must run before U-Boot proper is loaded. The ``phase`` argument to
+``load()`` selects what to do:
+
+  - ``spl``: load SPL and run it
+  - ``u-boot``: write U-Boot proper to ``loadaddr``; use ``execute()`` to start
+    it
+
+With no phase, an image which the boot ROM can run, such as
+``u-boot-sunxi-with-spl.bin``, is handled in one go: SPL runs, then U-Boot
+proper is written and started. This is what ``labgrid-client bootstrap`` does.
+Any other image is treated as U-Boot proper.
+
+Binds to:
+  loader:
+    - `SunxiUSBLoader`_
+    - `NetworkSunxiUSBLoader`_
+
+Implements:
+  - :any:`BootstrapProtocol`
+
+.. code-block:: yaml
+
+   targets:
+     main:
+       drivers:
+         SunxiUSBDriver:
+           loadaddr: 0x4a000000
+   tools:
+     sunxi-fel: '/home/dev/bin/sunxi-fel'
+
+Arguments:
+  - loadaddr (int): address to use when loading U-Boot. This depends on the
+    SoC being used. The easiest way to find this value is to check the
+    *CONFIG_TEXT_BASE* value in U-Boot
+  - image (str): optional, reference to the images key for the image to load
+    when no filename is given
+
+SamsungUSBDriver
+~~~~~~~~~~~~~~~~
+A :any:`SamsungUSBDriver` is used to upload an image into a device in the
+*Samsung loader state*. This is useful to bootstrap a bootloader onto a device.
+
+The load happens in three stages: BL1, SPL and U-Boot proper.
+
+Binds to:
+  loader:
+    - `SamsungUSBLoader`_
+    - `NetworkSamsungUSBLoader`_
+
+Implements:
+  - :any:`BootstrapProtocol`
+
+.. code-block:: yaml
+
+   targets:
+     main:
+       drivers:
+         SamsungUSBDriver:
+           bl1_loadaddr: 0x02021400
+           spl_loadaddr: 0x02023400
+           loadaddr: 0x43e00000
+   images:
+     bl1: '/home/dev/exynos/snow/u-boot.bl1.bin'
+   tools:
+     smdk-usbdl: '/home/dev/bin/smdk-usbdl'
+
+Arguments:
+  - bl1_loadaddr (int): Load address of the BL1 file. This depends on the SoC
+  - spl_loadaddr (int): Load address of SPL. The easiest way to find this value
+    is to check the *CONFIG_SPL_TEXT_BASE* value in U-Boot
+  - loadaddr (int): address to use when loading U-Boot. This depends on the
+    SoC being used. The easiest way to find this value is to check the
+    *CONFIG_TEXT_BASE* value in U-Boot
+  - image (str): optional, reference to the images key for the image to load
+    when no filename is given
+  - bl1_image (str): optional, images key holding the BL1 file (default 'bl1')
+
+Images:
+  - bl1: the BL1 file which sets up the SoC
+
+TegraUSBDriver
+~~~~~~~~~~~~~~
+A :any:`TegraUSBDriver` is used to upload an image into a device in the
+*Nvidia Tegra loader state*. This is useful to bootstrap a bootloader onto a
+device.
+
+The load happens in a single stage, with the bootloader proper (e.g. U-Boot)
+sent along with a *BCT* (Boot Configuration Table) file which
+contains memory timings, etc.
+
+Binds to:
+  loader:
+    - `TegraUSBLoader`_
+    - `NetworkTegraUSBLoader`_
+
+Implements:
+  - :any:`BootstrapProtocol`
+
+.. code-block:: yaml
+
+   targets:
+     main:
+       drivers:
+         TegraUSBDriver:
+           loadaddr: 0x80108000
+   images:
+     bct: '/home/dev/tegra124/nvidia/norrin/PM370_Hynix_2GB_H5TC4G63AFR_PBA_924MHz_01212014.bct'
+   tools:
+     tegrarcm: '/home/dev/bin/tegrarcm'
+
+Arguments:
+  - loadaddr (int): address to use when loading U-Boot. This depends on the
+    SoC being used. The easiest way to find this value is to check the
+    *CONFIG_TEXT_BASE* value in U-Boot
+  - image (str): optional, reference to the images key for the image to load
+    when no filename is given
+  - bct_image (str): optional, images key holding the BCT file (default 'bct')
+
+Images:
+  - bct: the BCT (Boot Configuration Table) file, which contains memory
+    timings, etc.
+
 UUUDriver
 ~~~~~~~~~
 A :any:`UUUDriver` is used to upload an image into a device in the *NXP USB
@@ -3718,6 +3956,16 @@ devices. It is assumed that the device flashing is an exporter wired, via a
 *Dediprog SF100 SPI NOR Flash Programmer* for instance, to the device being
 flashed.
 
+SFEmulatorDriver
+~~~~~~~~~~~~~~~~
+The :any:`SFEmulatorDriver` uses the ``em100`` tool to emulate a SPI-flash
+device on the DUT.
+
+Binds to:
+  emul:
+    - `SFEmulator`_
+    - `NetworkSFEmulator`_
+
 XenaDriver
 ~~~~~~~~~~
 The :any:`XenaDriver` allows to use Xena networking test equipment.
@@ -4126,10 +4374,14 @@ method removes a file by name.
 
 ADBDriver
 ~~~~~~~~~
-The :any:`ADBDriver` allows interaction with ADB devices. It allows the 
-execution of commands, transfer of files, and rebooting of the device.
+The :any:`ADBDriver` allows interaction with ADB devices. It allows the
+execution of commands, transfer of files, TCP port forwarding and rebooting of
+the device.
 
 It can interact with both USB and TCP adb devices.
+Port forwarding with a :any:`RemoteUSBADBDevice` requires SSH port forwarding
+access to the exporter. The connection goes through ``LG_PROXY`` when set.
+See :ref:`overview-proxy-mechanism` for details.
 
 Binds to:
   device:
@@ -4140,6 +4392,7 @@ Binds to:
 Implements:
   - :any:`CommandProtocol`
   - :any:`FileTransferProtocol`
+  - :any:`PortForwardProtocol`
   - :any:`ResetProtocol`
 
 Arguments:
@@ -4719,6 +4972,36 @@ Use ``#`` for line statements (like the for loops in the example) and ``##``
 for line comments.
 Statements like ``{{ 4000 + idx }}`` are expanded based on variables in the
 Jinja2 template.
+
+Exporting `USBSerialPort`_, `IMXUSBLoader`_ and `AndroidUSBFastboot`_ resources
+on all ports of a USB hub could look like this:
+
+.. code-block:: yaml
+
+   ## LogiLink 10 port USB hub
+   # for idx, sysfs in [
+           ('1',  'pci-0000:00:10.0-usb-0:2.5'),
+           ('2',  'pci-0000:00:10.0-usb-0:2.6'),
+           ('3',  'pci-0000:00:10.0-usb-0:2.7'),
+           ('4',  'pci-0000:00:10.0-usb-0:2.4'),
+           ('5',  'pci-0000:00:10.0-usb-0:2.3'),
+           ('6',  'pci-0000:00:10.0-usb-0:2.2'),
+           ('7',  'pci-0000:00:10.0-usb-0:2.1.4'),
+           ('8',  'pci-0000:00:10.0-usb-0:2.1.3'),
+           ('9',  'pci-0000:00:10.0-usb-0:2.1.2'),
+           ('10', 'pci-0000:00:10.0-usb-0:2.1.1')]
+   usbhub-1-p{{idx}}:
+     location: "LogiLink 10 port USB hub port #{{idx}} on my desk"
+     USBSerialPort:
+       match:
+           '@ID_PATH': '{{sysfs}}:1.0'
+     IMXUSBLoader:
+       match:
+           'ID_PATH': '{{sysfs}}'
+     AndroidUSBFastboot:
+       match:
+           'ID_PATH': '{{sysfs}}'
+   # endfor
 
 The template processing also supports use of OS environment variables, using
 something like ``{{ env['FOOBAR'] }}`` to insert the content of environment

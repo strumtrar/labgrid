@@ -40,9 +40,15 @@ extensions = ['sphinx.ext.autodoc',
               'sphinx.ext.napoleon',
               'sphinx.ext.coverage',
               'sphinx.ext.viewcode',
+              'reno.sphinxext',
               'sphinxcontrib.autoprogram',
               'sphinx.ext.autosectionlabel',
+              'sphinx.ext.intersphinx',
               'sphinx_rtd_theme']
+
+intersphinx_mapping = {
+    'pexpect': ('https://pexpect.readthedocs.io/en/stable/', None),
+}
 
 # Add any paths that contain templates here, relative to this directory.
 templates_path = ['.templates']
@@ -188,6 +194,9 @@ texinfo_documents = [
 # -- Options for autodoc --------------------------------------------------
 
 autodoc_member_order = 'bysource'
+# Don't document members with docstrings inherited from (third-party) base
+# classes: their formatting is outside of our control and may break the build.
+autodoc_inherit_docstrings = False
 # TODO: __annotate_func__ can be dropped once
 # https://github.com/sphinx-doc/sphinx/commit/78148440556d3e5962771c1025c85b253ccd73c8
 # is part of a sphinx release

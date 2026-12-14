@@ -14,9 +14,11 @@ import signal
 import sys
 import shlex
 import shutil
+import tempfile
 import json
 import itertools
 import ipaddress
+import warnings
 from textwrap import indent
 from socket import gethostname, gethostbyname
 from getpass import getuser
@@ -48,7 +50,7 @@ from .. import Environment, Target, target_factory
 from ..exceptions import NoDriverFoundError, NoResourceFoundError, InvalidConfigError
 from .generated import labgrid_coordinator_pb2, labgrid_coordinator_pb2_grpc
 from ..resource.remote import RemotePlaceManager, RemotePlace
-from ..util import diff_dict, flat_dict, dump, atomic_replace, labgrid_version, Timeout
+from ..util import diff_dict, flat_dict, dump, atomic_replace, labgrid_version, Timeout, load
 from ..util.proxy import proxymanager
 from ..util.ssh import sshmanager
 from ..util.helper import processwrapper
@@ -1259,6 +1261,7 @@ class ClientSession:
             NetworkMXSUSBLoader,
             NetworkIMXUSBLoader,
             NetworkRKUSBLoader,
+            NetworkSunxiUSBLoader,
             NetworkAlteraUSBBlaster,
         )
         from ..driver import OpenOCDDriver
@@ -1285,6 +1288,9 @@ class ClientSession:
                     drv.interface.timeout = self.args.wait
                 elif isinstance(resource, NetworkRKUSBLoader):
                     drv = self._get_driver_or_new(target, "RKUSBDriver", activate=False, name=name)
+                    drv.loader.timeout = self.args.wait
+                elif isinstance(resource, NetworkSunxiUSBLoader):
+                    drv = self._get_driver_or_new(target, "SunxiUSBDriver", activate=False, name=name)
                     drv.loader.timeout = self.args.wait
                 if drv:
                     break
@@ -1386,10 +1392,25 @@ class ClientSession:
                 ip = self._get_ip(place)
                 if not ip:
                     return
-                resource = NetworkService(target, address=str(ip), username="root")
+                resource = NetworkService(target, name=None, address=str(ip))
 
             drv = self._get_driver_or_new(target, "SSHDriver", name=resource.name)
             return drv
+
+    def _get_port_forward(self):
+        place = self.get_acquired_place()
+        target = self._get_target(place)
+
+        try:
+            return target.get_driver("PortForwardProtocol", name=self.args.name)
+        except NoDriverFoundError as e:
+            if e.found:
+                raise
+            if self.env:
+                self.logger.warning(
+                    "no PortForwardProtocol driver found in configuration file, falling back to implicit SSH port forwarding"
+                )
+            return self._get_ssh()
 
     def ssh(self):
         drv = self._get_ssh()
@@ -1422,16 +1443,16 @@ class ClientSession:
             print("Nothing to forward", file=sys.stderr)
             return
 
-        drv = self._get_ssh()
+        drv = self._get_port_forward()
 
         with contextlib.ExitStack() as stack:
             for local, remote in self.args.local:
-                localport = stack.enter_context(drv.forward_local_port(remote, localport=local))
+                localport = stack.enter_context(drv.local_forward(remote, local_port=local or 0))
                 print(f"Forwarding local port {localport:d} to remote port {remote:d}")
 
             for local, remote in self.args.remote:
-                stack.enter_context(drv.forward_remote_port(remote, local))
-                print(f"Forwarding remote port {remote:d} to local port {local:d}")
+                allocated = stack.enter_context(drv.remote_forward(local, remote_port=remote))
+                print(f"Forwarding remote port {allocated:d} to local port {local:d}")
 
             try:
                 print("Waiting for CTRL+C...")
@@ -1453,6 +1474,7 @@ class ClientSession:
     def video(self):
         place = self.get_acquired_place()
         quality = self.args.quality
+        fps = self.args.fps
         controls = self.args.controls
         target = self._get_target(place)
         name = self.args.name
@@ -1482,7 +1504,7 @@ class ClientSession:
                 mark = "*" if default == name else " "
                 print(f"{mark} {name:<10s} {caps:s}")
         else:
-            res = drv.stream(quality, controls=controls)
+            res = drv.stream(quality, controls=controls, fps=fps)
             if res:
                 raise InteractiveCommandError("gst-launch-1.0 error", res)
 
@@ -1704,10 +1726,15 @@ class ClientSession:
         await self._wait_reservation(reservation_id)
 
     async def print_reservations(self):
-        request = labgrid_coordinator_pb2.GetReservationsRequest()
+        request = labgrid_coordinator_pb2.ListReservationsRequest()
 
         try:
-            response: labgrid_coordinator_pb2.GetReservationsResponse = await self.stub.GetReservations(request)
+            response = await self._call_with_fallback(
+                self.stub.ListReservations,
+                request,
+                self.stub.GetReservations,
+                labgrid_coordinator_pb2.GetReservationsRequest(),
+            )
             reservations = [Reservation.from_pb2(x) for x in response.reservations]
         except grpc.aio.AioRpcError as e:
             raise ServerError(e.details())
@@ -1803,15 +1830,19 @@ class ClientSession:
                 env_var["ADB_SERVER_SOCKET"] = f"tcp:{ip_addr}:{adb_port}"
 
                 # Find a free port on the exporter machine
-                scrcpy_port = sshmanager.get(host).run_check(
-                    'python3 -c "'
-                    "import socket;"
-                    "s = socket.socket(socket.AF_INET, socket.SOCK_STREAM); s.bind(("
-                    "'', 0));"
-                    "addr = s.getsockname();"
-                    "print(addr[1]);"
-                    's.close()"'
-                )[0]
+                command = resource.wrap_command(
+                    [
+                        "python3",
+                        "-c",
+                        "import socket;"
+                        "s = socket.socket(socket.AF_INET, socket.SOCK_STREAM); s.bind(("
+                        "'', 0));"
+                        "addr = s.getsockname();"
+                        "print(addr[1]);"
+                        "s.close()",
+                    ]
+                )
+                scrcpy_port = subprocess.check_output(command, text=True).strip()
 
                 scrcpy_cmd = [
                     "scrcpy",
@@ -1844,6 +1875,79 @@ class ClientSession:
 
         scrcpy_cmd += self.args.leftover
         subprocess.run(scrcpy_cmd, env=env_var, check=True)
+
+    @staticmethod
+    def check_remote_place_config(remote_place_config_yaml):
+        """Checks a remote place config for errors."""
+        with warnings.catch_warnings():
+            # turn UserWarnings (e.g. emitted for unsupported attributes or duplicate YAML keys) into exceptions
+            warnings.simplefilter("error", UserWarning)
+
+            config = load(remote_place_config_yaml) or {}
+
+            if "RemotePlace" in target_factory.normalize_config(config)[0]:
+                raise ValueError("RemotePlace not allowed in remote place config")
+
+            # instantiate resources and drivers without a target and bindings (the config may be incomplete as
+            # drivers may bind to resources provided by the coordinator)
+            target_factory.make_resources_from_config(None, config.get("resources", {}))
+            target_factory.make_drivers_from_config(None, config.get("drivers", {}))
+
+    async def edit_remote_place_config(self):
+        """Edits the remote place config of an idle place in $EDITOR and stores it in the coordinator."""
+        place = self.get_idle_place()
+        editor = os.environ.get("EDITOR", "vi")
+        # remember last place change to be sent along with the new config for optimistic locking
+        changed = place.changed
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # write current remote place config to temporary file
+            path = pathlib.Path(tmpdir, "remote-place-config.yaml")
+            path.write_text(place.remote_place_config or "")
+
+            while True:
+                # open editor
+                subprocess.run(shlex.split(editor) + [str(path)], check=True)
+                new_remote_place_config = path.read_text()
+
+                try:
+                    self.check_remote_place_config(new_remote_place_config)
+                except Exception as e:
+                    # let the user decide how to proceed on errors during the check
+                    if self.args.debug:
+                        traceback.print_exc(file=sys.stderr)
+                    else:
+                        print(f"Error: {e}", file=sys.stderr)
+                    while (
+                        key := input("Save anyway? [y]es, [N]o and reopen editor, [q]uit without saving ").lower()
+                    ) not in ("", "y", "n", "q"):
+                        pass
+                    if key == "q":
+                        return
+                    if key != "y":
+                        # start over again
+                        continue
+
+                # the coordinator rejects the request if the place was changed since we fetched it
+                request = labgrid_coordinator_pb2.SetPlaceRemotePlaceConfigRequest(
+                    placename=place.name, changed=changed, remote_place_config=new_remote_place_config
+                )
+                try:
+                    await self.stub.SetPlaceRemotePlaceConfig(request)
+                except grpc.aio.AioRpcError as e:
+                    if self.args.debug:
+                        traceback.print_exc(file=sys.stderr)
+                    else:
+                        print(f"Coordinator Error: {e.debug_error_string()}", file=sys.stderr)
+                    # reopening the editor lets the user keep the config (e.g. copy it elsewhere) before starting over
+                    while (key := input("Reopen editor? [Y]es, [n]o ").lower()) not in ("", "y", "n"):
+                        pass
+                    if key == "n":
+                        return
+                    continue
+
+                await self.sync_with_coordinator()
+                return
 
 
 def start_session(
@@ -2265,6 +2369,7 @@ def get_parser(auto_doc_mode=False) -> "argparse.ArgumentParser | AutoProgramArg
 
     subparser = subparsers.add_parser("video", help="start a video stream")
     subparser.add_argument("-q", "--quality", type=str, help="select a video quality (use 'list' to show options)")
+    subparser.add_argument("-f", "--fps", action="store_true", help="Overlay FPS statistics")
     subparser.add_argument(
         "-c", "--controls", type=str, help="configure v4l controls (such as 'focus_auto=0,focus_absolute=40')"
     )
@@ -2432,6 +2537,9 @@ def get_parser(auto_doc_mode=False) -> "argparse.ArgumentParser | AutoProgramArg
     scrcpy_subparser = adb_subparsers.add_parser("scrcpy", help="Run scrcpy to remote control an android device")
     scrcpy_subparser.add_argument("--name", "-n", help="optional resource name")
     scrcpy_subparser.set_defaults(func=ClientSession.scrcpy)
+
+    subparser = subparsers.add_parser("edit", help="edit remote place config")
+    subparser.set_defaults(func=ClientSession.edit_remote_place_config, needs_resources=False)
 
     return parser
 

@@ -312,6 +312,11 @@ class IMXUSBLoader(USBResource):
             ("1fc9", "0027"),  # MX943
             ("1fc9", "0028"),  # MX952/MX937
             # SDP: entries
+            ("066f", "3780"),  # MX23
+            ("15a2", "0030"),  # MX35
+            ("15a2", "0041"),  # MX51
+            ("15a2", "004e"),  # MX53
+            ("15a2", "0052"),  # MX50
             ("15a2", "0076"),  # MX7D
             ("15a2", "0054"),  # MX6Q
             ("15a2", "0061"),  # MX6D
@@ -392,6 +397,40 @@ class MXSUSBLoader(USBResource):
 
 @target_factory.reg_resource
 @attr.s(eq=False)
+class SamsungUSBLoader(USBResource):
+    def filter_match(self, device):
+        match = (device.properties.get('ID_VENDOR_ID'), device.properties.get('ID_MODEL_ID'))
+
+        if match not in [("04e8", "1234")]:
+            return False
+
+        return super().filter_match(device)
+
+@target_factory.reg_resource
+@attr.s(eq=False)
+class SunxiUSBLoader(USBResource):
+    def filter_match(self, device):
+        match = (device.properties.get('ID_VENDOR_ID'), device.properties.get('ID_MODEL_ID'))
+
+        if match not in [("1f3a", "efe8")]:
+            return False
+
+        return super().filter_match(device)
+
+@target_factory.reg_resource
+@attr.s(eq=False)
+class TegraUSBLoader(USBResource):
+    def filter_match(self, device):
+        match = (device.properties.get('ID_VENDOR_ID'), device.properties.get('ID_MODEL_ID'))
+
+        if match not in [("0955", "7340"), ("0955", "7140"),
+                         ("0955", "7740")]:
+            return False
+
+        return super().filter_match(device)
+
+@target_factory.reg_resource
+@attr.s(eq=False)
 class AndroidUSBFastboot(USBResource):
     usb_vendor_id = attr.ib(default='1d6b', validator=attr.validators.instance_of(str))
     usb_product_id = attr.ib(default='0104', validator=attr.validators.instance_of(str))
@@ -455,6 +494,30 @@ class AlteraUSBBlaster(USBResource):
         if device.properties.get('ID_VENDOR_ID') != "09fb":
             return False
         if device.properties.get('ID_MODEL_ID') not in ["6010", "6810"]:
+            return False
+        return super().filter_match(device)
+
+@target_factory.reg_resource
+@attr.s(eq=False)
+class SFEmulator(USBResource):
+    """The SFEmulator describes an attached Dediprog EM100-PRO SPI-flash
+    emulator, identified via usb using udev.
+
+    The EM100-PRO has no USB serial number, so it is normally matched by its
+    USB path.
+
+    Args:
+        chip (str): SPI-flash chip to emulate, e.g. W25Q64CV
+    """
+    chip = attr.ib(
+        default=None,
+        validator=attr.validators.instance_of(str)
+    )
+
+    def filter_match(self, device):
+        if device.properties.get('ID_VENDOR_ID') != "04b4":
+            return False
+        if device.properties.get('ID_MODEL_ID') != "1235":
             return False
         return super().filter_match(device)
 
